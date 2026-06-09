@@ -1,12 +1,13 @@
 """
 Backend/db/connection.py
-MySQL connection pool and schema introspection for the bought-leaf database.
+MySQL connection pool.
+Schema introspection now delegates to schema_loader.py (CSV-first).
+Live DB introspection is kept as a secondary path for table stats and FK graphs.
 """
 from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import Any
 
 import mysql.connector
 from mysql.connector.pooling import MySQLConnectionPool
@@ -25,7 +26,7 @@ def _build_pool() -> MySQLConnectionPool:
         pool_size=5,
         host=os.getenv("DB_HOST", "localhost"),
         port=int(os.getenv("DB_PORT", 3306)),
-        database=os.getenv("DB_NAME", "itea"),
+        database=os.getenv("DB_NAME", "bought_leaf_db"),
         user=os.getenv("DB_USER", "root"),
         password=os.getenv("DB_PASSWORD", ""),
         autocommit=True,
@@ -45,15 +46,10 @@ def get_pool() -> MySQLConnectionPool:
 
 
 def get_connection():
-    """Return a pooled connection (caller must close it)."""
     return get_pool().get_connection()
 
 
 def execute_query(sql: str, params: tuple = ()) -> list[dict]:
-    """
-    Run a SELECT query and return rows as dicts.
-    Raises on any DB error so callers can handle gracefully.
-    """
     conn = get_connection()
     try:
         cursor = conn.cursor(dictionary=True)
@@ -69,22 +65,27 @@ def execute_query(sql: str, params: tuple = ()) -> list[dict]:
         conn.close()
 
 
-# ── Schema introspection ──────────────────────────────────────────────────────
+# ── Schema summary — CSV-first, DB fallback ───────────────────────────────────
 
-@lru_cache(maxsize=1)
 def get_schema_summary() -> dict[str, list[dict]]:
     """
-    Return a dict of {table_name: [column_info, ...]} for the entire DB.
-    Cached after first load — restart to refresh.
+    Returns the full schema dict.
+    Prefers the CSV-based schema_loader (always available, exact column names).
+    Falls back to live DB introspection only if CSV is missing.
     """
+    from Backend.db.schema_loader import load_schema
+    csv_schema = load_schema()
+    if csv_schema:
+        return csv_schema
+    # Fallback: live introspection
+    log.warning("csv_schema_missing_falling_back_to_db")
+    return _introspect_live_schema()
+
+
+@lru_cache(maxsize=1)
+def _introspect_live_schema() -> dict[str, list[dict]]:
     sql = """
-        SELECT
-            TABLE_NAME,
-            COLUMN_NAME,
-            DATA_TYPE,
-            IS_NULLABLE,
-            COLUMN_KEY,
-            COLUMN_COMMENT
+        SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_KEY, COLUMN_COMMENT
         FROM information_schema.COLUMNS
         WHERE TABLE_SCHEMA = DATABASE()
         ORDER BY TABLE_NAME, ORDINAL_POSITION
@@ -94,17 +95,18 @@ def get_schema_summary() -> dict[str, list[dict]]:
     for r in rows:
         tbl = r["TABLE_NAME"]
         schema.setdefault(tbl, []).append({
-            "column": r["COLUMN_NAME"],
-            "type": r["DATA_TYPE"],
+            "column":   r["COLUMN_NAME"],
+            "type":     r["DATA_TYPE"],
             "nullable": r["IS_NULLABLE"] == "YES",
-            "key": r["COLUMN_KEY"],
-            "comment": r.get("COLUMN_COMMENT") or "",
+            "key":      r["COLUMN_KEY"],
+            "comment":  r.get("COLUMN_COMMENT") or "",
         })
     return schema
 
 
+# ── Table stats and FK graph (always live — need DB) ─────────────────────────
+
 def get_table_stats() -> list[dict]:
-    """Row counts and sizes for every table."""
     sql = """
         SELECT
             TABLE_NAME AS table_name,
@@ -118,29 +120,56 @@ def get_table_stats() -> list[dict]:
 
 
 def get_foreign_keys() -> list[dict]:
-    """All FK relationships — used to build the schema graph."""
-    sql = """
-        SELECT
-            kcu.TABLE_NAME        AS from_table,
-            kcu.COLUMN_NAME       AS from_col,
-            kcu.REFERENCED_TABLE_NAME  AS to_table,
-            kcu.REFERENCED_COLUMN_NAME AS to_col
-        FROM information_schema.KEY_COLUMN_USAGE kcu
-        JOIN information_schema.TABLE_CONSTRAINTS tc
-          ON kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
-         AND kcu.TABLE_SCHEMA    = tc.TABLE_SCHEMA
-        WHERE tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
-          AND kcu.TABLE_SCHEMA   = DATABASE()
-        ORDER BY kcu.TABLE_NAME, kcu.COLUMN_NAME
     """
-    return execute_query(sql)
+    FK relationships for the schema visualiser.
+    Falls back to schema_loader's CSV-derived FK hints if DB unavailable.
+    """
+    try:
+        sql = """
+            SELECT
+                kcu.TABLE_NAME              AS from_table,
+                kcu.COLUMN_NAME             AS from_col,
+                kcu.REFERENCED_TABLE_NAME   AS to_table,
+                kcu.REFERENCED_COLUMN_NAME  AS to_col
+            FROM information_schema.KEY_COLUMN_USAGE kcu
+            JOIN information_schema.TABLE_CONSTRAINTS tc
+              ON kcu.CONSTRAINT_NAME = tc.CONSTRAINT_NAME
+             AND kcu.TABLE_SCHEMA    = tc.TABLE_SCHEMA
+            WHERE tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
+              AND kcu.TABLE_SCHEMA   = DATABASE()
+            ORDER BY kcu.TABLE_NAME, kcu.COLUMN_NAME
+        """
+        return execute_query(sql)
+    except Exception:
+        # Derive from CSV FK column naming pattern
+        from Backend.db.schema_loader import load_schema
+        import re
+        schema = load_schema()
+        fks = []
+        for tbl, cols in schema.items():
+            for c in cols:
+                if c["key"] != "MUL":
+                    continue
+                m = re.match(r"(\w+?)_id(\w+)", c["column"], re.IGNORECASE)
+                if m:
+                    ref_tbl = m.group(2).lower()
+                    if ref_tbl in schema:
+                        pk = next((x["column"] for x in schema[ref_tbl] if x["key"] == "PRI"), None)
+                        if pk:
+                            fks.append({
+                                "from_table": tbl,
+                                "from_col":   c["column"],
+                                "to_table":   ref_tbl,
+                                "to_col":     pk,
+                            })
+        return fks
 
 
 # ── Health check ──────────────────────────────────────────────────────────────
 
 def health_check() -> dict:
     try:
-        rows = execute_query("SELECT 1 AS ok")
+        execute_query("SELECT 1 AS ok")
         return {"status": "ok", "connected": True}
     except Exception as e:
         return {"status": "error", "connected": False, "detail": str(e)}
