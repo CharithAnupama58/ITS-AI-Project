@@ -1,0 +1,70 @@
+# ==============================================================================
+# Python & Virtual Environments
+# ==============================================================================
+# Ignore the virtual environment directory completely
+venv/
+.venv/
+env/
+ENV/
+
+# Python bytecode/caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+.mypy_cache/
+
+# Distribution / packaging
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# ==============================================================================
+# Environment Variables & Secrets (CRITICAL SECURITY)
+# ==============================================================================
+# Never push API keys (like Groq/OpenAI keys) or local database credentials
+.env
+*.env
+.env.local
+.env.*.local
+
+# Streamlit secrets file
+.streamlit/secrets.toml
+
+# ==============================================================================
+# Operating System & IDE Specific
+# ==============================================================================
+# Windows specific system files
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+
+# VS Code directory (optional, but recommended if you share the repo)
+.vscode/
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/launch.json
+!.vscode/extensions.json
+
+# PyCharm/JetBrains directory
+.idea/
+
+# ==============================================================================
+# Project Specific / Logs
+# ==============================================================================
+*.log
+logs/
+.web_assets/

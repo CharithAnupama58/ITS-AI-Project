@@ -1,0 +1,33 @@
+# ── Web / UI ──────────────────────────────────────────────
+streamlit==1.35.0
+streamlit-agraph==0.0.45
+plotly==5.22.0
+altair==5.3.0
+
+# ── API layer ─────────────────────────────────────────────
+fastapi==0.111.0
+uvicorn[standard]==0.30.1
+pydantic==2.7.1
+python-multipart==0.0.9
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+
+# ── LangGraph / LangChain ─────────────────────────────────
+langgraph==0.1.5
+langchain==0.2.3
+langchain-groq==0.1.4
+langchain-community==0.2.3
+
+# ── Database ──────────────────────────────────────────────
+mysql-connector-python==8.4.0
+sqlalchemy==2.0.30
+alembic==1.13.1
+
+# ── Utilities ─────────────────────────────────────────────
+python-dotenv==1.0.1
+httpx==0.27.0
+pandas==2.2.2
+pyyaml==6.0.1
+structlog==24.2.0
+pytest==8.2.2
+pytest-asyncio==0.23.7
